@@ -67,7 +67,6 @@ class Vortex {
     }
 }
 
-// TODO: format such that this extends region
 class Insulator {
     constructor(x0,x1,y0,y1) {
         this.vortices = 0;
@@ -107,23 +106,26 @@ function addEllipse(xc, yc, a, b, xi0_, lam0_, Tc_) {
         if (((x-xc)/a)**2 + ((y-yc)/b)**2 < 1) {xi0[i]=xi0_; lam0[i]=lam0_; Tc[i]=Tc_;}
     }
 }
-function addInsulator(newInsulator) {
-    if (!newInsulator instanceof Insulator) {
-        return;
-    }
-    insulators.push(newInsulator);
-}
 function addRegion(newRegion) {
     if (!newRegion instanceof Region) {
         return;
     }
     regions.push(newRegion);
 }
+function isInsideRegion(region, x,y){
+    if (!region instanceof Region) {
+        return false;
+    }
+    return (x > region.x0 && y > region.y0 && x < region.x1 && y < region.y1);
+}
+function addInsulator(newInsulator) {
+    if (!newInsulator instanceof Insulator) {
+        return;
+    }
+    insulators.push(newInsulator);
+}
 function clearInsulators() {
     insulators = [];
-}
-function clearRegions() {
-    regions = [];
 }
 function sumVorticesInInsulator(insulator) {
     if (!insulator instanceof Insulator) {
@@ -139,13 +141,7 @@ function isInsideInsulator(insulator,x,y) {
     if (!insulator instanceof Insulator) {
         return false;
     }
-    return (x > insulator.x0 && y > insulator.y0 && x < insulator.x1 && y < insulator.y1);
-}
-function isInsideRegion(region, x,y){
-    if (!region instanceof Region) {
-        return false;
-    }
-    return (x > region.x0 && y > region.y0 && x < region.x1 && y < region.y1);
+    return ((x >= insulator.x0 - 3) && y >= (insulator.y0 - 3) && x < (insulator.x1 + 2) && y < (insulator.y1 + 2));
 }
 function bcsGapEquation(ToverTc) {
     const xi=[0., 0.0954915, 0.345492, 0.654508, 0.904508, 1.]
@@ -259,7 +255,7 @@ function findVorticity() {
         if (x<X-1) Kx[x+X*y] = rem(ootwopi*(theta[(x+1)+X*y] - theta[x+X*y] - Ax[x+X*y]))
         if (y<Y-1) Ky[x+X*y] = rem(ootwopi*(theta[x+X*(y+1)] - theta[x+X*y] - Ay[x+X*y]))
     }
-    const mixingFactor = 0.5
+    const mixingFactor = 1
     for (let x=0; x<X-1; ++x) for (let y=0; y<Y-1; ++y) {const i=x+X*y
         const xp = (x+1)%X
         const yp = (y+1)%Y
@@ -309,7 +305,7 @@ function animate(timeCurrent) {
         ctx.lineWidth=.4; ctx.strokeStyle='#FFFFFF';
         for (let x=1; x<X-1; ++x) for (let y=1; y<Y-1; ++y) {const i=x+X*y
             if (Tc[i]<0) {
-                ctx.globalAlpha = 1.
+                ctx.globalAlpha = 0.1
                 ctx.fillStyle='#666666'  // gray moat
                 ctx.fillRect(x,y,1,1)
 
@@ -329,9 +325,18 @@ function animate(timeCurrent) {
                     }
                 })
 
-                continue   // do not draw vortex inside an insulator
+
+                //continue   // do not draw vortex inside an insulator
 
 
+
+                /**
+                 * PLAN: Create a vortex counter which is contained within an insulator class
+                 *       Maybe keep an exact count of each through a specific JSON object format,
+                 *             which keeps the location and value of each vortex and has a counting function on the prototype
+                 *             Then update the list in this loop, and after loop, draw the numbers
+                 *
+                 */
             }
 
             ctx.globalAlpha = Math.min(1, Math.abs(2.12*Omega[i]))
@@ -404,6 +409,25 @@ function resize() {
 function dumpVars() {
     // Modify for whatever suits your needs. Originally envisioned as creating a text dump of python-readable data
         // But for now this is used to bugtest the moats
+
+    let arr = [];//Array(Omega.length).fill(0);
+
+    arr = Array.from(theta);
+
+    let jsonString = JSON.stringify({"arr": arr, "shape": [X,Y], name: "Omega values"}, null, 0);
+    const blob = new Blob([jsonString], {type: "application/json"});
+
+    // Hackery to get browser to download the file
+    const url = URL.createObjectURL(blob);
+    const hiddenAnchor = document.createElement('a');
+    hiddenAnchor.href = url;
+    hiddenAnchor.download = 'vardump.json';
+    document.body.appendChild(hiddenAnchor);
+    hiddenAnchor.click();
+
+    document.body.removeChild(hiddenAnchor);
+    URL.revokeObjectURL(url);
+
     console.log(insulators); // Shows weird behavior, timestep 0 causes value in insulator vortex count to still change
 }
 
@@ -419,7 +443,7 @@ button1.addEventListener('click', (e)=>{
     clearInsulators();
     // addRectangle(-1, -1, X, Y,       4*nm, 400*nm, -14*Kelvin)  // insulating substrate by default!
     addRectangle(-1, -1,  X, Y,       4*nm, 400*nm, +14*Kelvin)  // NbTiN everywhere
-    addRegion(new Region(0, canvas.width, 0, canvas.height))
+    addRegion(new Region(0, canvas.width, 0, canvas.height));
     setB(); setT(); initWF(); setMisc(); resize();}
 )
 button2.addEventListener('click', (e)=>{

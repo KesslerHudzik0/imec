@@ -97,7 +97,7 @@ function addRectangle(xUnit, y0, x1, y1, xi0_, lam0_, Tc_) {
     // If xUnit === 0, or y0 === 0 we aren't in a valid insulator location
     if (xUnit > 0 && y0 > 0) {
         addInsulator(new Insulator(
-            xUnit, x1, y0, y1
+            (xUnit - 1), (x1 + 1), (y0 - 1), (y1 + 1)
         ));
     }
 }
@@ -116,7 +116,7 @@ function isInsideRegion(region, x,y){
     if (!region instanceof Region) {
         return false;
     }
-    return (x > region.x0 && y > region.y0 && x < region.x1 && y < region.y1);
+    return (x >= region.x0 && y >= region.y0 && x <= region.x1 && y <= region.y1);
 }
 function addInsulator(newInsulator) {
     if (!newInsulator instanceof Insulator) {
@@ -141,7 +141,22 @@ function isInsideInsulator(insulator,x,y) {
     if (!insulator instanceof Insulator) {
         return false;
     }
+    y = Y + (-1 * y) // Flipping y, for some reason it needs this
     return ((x >= insulator.x0 - 3) && y >= (insulator.y0 - 3) && x < (insulator.x1 + 2) && y < (insulator.y1 + 2));
+}
+function getAllRegions(x,y) { // returns regions at given pixel
+    let selectedRegions = [];
+
+    regions.forEach((value, index, array) => {
+        if (isInsideRegion(value,x,y)) selectedRegions.push(array[index]); // Check 1: isInsideRegion works, 2: not passed by value, itc would need to use array[index]
+    })
+
+    insulators.forEach((value, index, array) => {
+        if (isInsideInsulator(value,x,y)) selectedRegions.push(array[index]); // ditto
+    })
+
+    return selectedRegions;
+
 }
 function bcsGapEquation(ToverTc) {
     const xi=[0., 0.0954915, 0.345492, 0.654508, 0.904508, 1.]
@@ -176,8 +191,12 @@ function initWF() {
 function calcPars(xi0, lam0, Tc, T, h) { // convert material & simulation parameters to GL parameters in SI units
     let w,alpha,beta
     if (Tc<0) { // MATERIAL IS INSULATOR
-        w    = 0
-        alpha= (hbar**2)/(4*M*xi0**2) *3*(25/14.-1)* h  // HARDWIRE QUESTIONABLE FORMULA !!!!!!!!!!
+        const xi =xi0/bcsGapEquation(T/Tc)
+        const lam=lam0/bcsSuperfluidStiffness(T/Tc)**.5
+        w    = (hbar**2/(2*M) * h) / 2
+        //alpha = (hbar**2)/(4*M*xi0**2) *3*(25/14.-1)* h;  // HARDWIRE QUESTIONABLE FORMULA !!!!!!!!!!
+        alpha= -(hbar**2)/(4*M*xi**2) * h * 0.25;// Use unquestionable formula for insulator hyperconduction
+        //beta = mu0*Q**2*hbar**2*lam**2/(4*M**2*xi**2) * h; // Seems harder to trap vortices in moats with this beta, use one below for both hyperconduction and normal insulation
         beta = mu0*Q**2*hbar**2*lam0**2/(4*M**2*xi0**2) * (0.5 + 25/14.) * h // QUESTIONABLE!!!
     }
     else if (T>=Tc) { // SUPERCONDUCTOR ABOVE ITS Tc
@@ -244,6 +263,154 @@ function evolve() {
     tPresent += tStep
 }
 
+// only do *one* for loop, up to sample points, calculating each value at that moment instead of pre-caching
+// Use cosine similarity to find similarity between ideal unit vector with direction theta,
+    // and the actual unit vector with direction that at that point
+function dotProductVortexAtPoint(x,y, radius = 10, tolerance=0.1) {
+
+    // Prevent NaN propagation by ignoring points which are closer than radius to an edge
+    if ((x - radius < 0) || (x + radius > X) || (y - radius < 0) || (y + radius > Y)) {
+        return 0;
+    }
+
+    let sampleCount = Math.floor(radius * 2 * pi);
+
+
+    let totalDifference = 0;
+    for (let i=0; i<sampleCount; i++) {
+        let currentPercentProgress = (i / sampleCount) * 2 * pi;
+        let nextPercentProgress = ((i + 1) / sampleCount) * 2 * pi;
+        if (i === 0) {
+            // Initialize values and continue
+            //continue;
+        }
+        let currentOmegaPoint = (x + Math.floor(radius * Math.cos(currentPercentProgress))) +
+            (X * (y +  Math.floor(radius *Math.sin(currentPercentProgress))));
+        let nextOmegaPoint = (x + Math.floor(radius * Math.cos(nextPercentProgress))) +
+            (X * (y +  Math.floor(radius *Math.sin(nextPercentProgress))));
+
+        // Actual change in theta
+        let dTheta = theta[nextOmegaPoint] - theta[currentOmegaPoint];
+
+        // Change in theta for a perfect circle
+        let dPerfectTheta = nextPercentProgress - currentPercentProgress;
+
+        // Now construct unit vectors and take dot product, (maybe simplify later??)
+
+
+        // Cosine similarity,
+        // 1 is spot on, 0 is orthogonal, -1 is opposite
+        let dot = (Math.cos(dTheta) * Math.cos(dPerfectTheta)) + (Math.sin(dTheta) * Math.sin(dPerfectTheta));
+
+        //totalDifference += dot;
+
+        // try this instead:
+        totalDifference += (dTheta - dPerfectTheta) / pi;
+
+    }
+
+    let average = totalDifference / sampleCount;
+
+    if (average > tolerance) return 1;
+    if (average < (-1 * tolerance)) return -1;
+    return 0;
+
+
+
+}
+
+function vortexAtPoint(x,y, radius=5,tolerance=0.75) {
+    // Track a circle with a given radius around a given point,
+    // Seeing how closely the circle matches a clockwise or counterclockwise perfect circle
+
+    let score = 0; // Closer to positive 1 is more likely a vortex,
+                            // closer to negative 1 is more likely an antivortex
+
+    // First, construct an array of points to sample, ordered from 0 to 2pi
+    // The amount of points we need to sample is the circumference of the circle rounded down
+
+    let sampleCount = Math.floor(radius * 2 * pi);
+
+    // OK, so what we have to actually track is the difference in theta, rather than compare against theta itself
+    // Since the theta could be at any value from -pi to pi, and current implementation badly assumes we start at 0
+
+    let idealCircle = Array(sampleCount).fill(0);
+
+    idealCircle.forEach((value, index, array) => {
+        let percentProgress = (index / sampleCount); // Between 0 and 1
+        idealCircle[index] = percentProgress * 2 * pi;
+    });
+
+    // Later want to condense these down *drastically* because this is ridiculous, but lets make sure it works first
+    let idealDeltaTheta = Array(sampleCount - 1).fill(0); // Differences in theta, one smaller due to difference eq
+
+
+    idealDeltaTheta.forEach((value, index, array) => {
+        if (index === 0) return // Cannot find previous index unless we are on the 1 index first
+        let percentProgress = (index / sampleCount);
+        idealDeltaTheta[index] = idealCircle[index] - idealCircle[index - 1];
+    });
+
+    // NaNs out somewhere in here
+    let samples = Array(sampleCount).fill(0);
+    samples.forEach((value, index, array) => {
+        let percentProgress = (index / sampleCount); // Between 0 and 1
+
+        // Conversion from polar coordinates, offset by current x and y,
+        // Then y is multiplied by the width of the screen due to the column separation being X first then Y
+        let omegaPoint = (x + Math.floor(radius * Math.cos(percentProgress * 2 * pi))) +
+                        (X * (y +  Math.floor(radius *Math.sin(percentProgress * 2 * pi))));
+
+        let actualTheta = theta[omegaPoint]; // What we compare against
+        let theoreticalTheta = percentProgress * 2 * pi; // What the theta of an ideal circle would be here
+
+        samples[index] = (actualTheta - theoreticalTheta) / theoreticalTheta; // just trying this, might remove it later
+        //score += actualTheta / theoreticalTheta; // This will be divided by sampleCount to get an average
+
+    });
+
+    console.log(samples);
+    return 0;
+
+    let sampleDeltaTheta = Array(sampleCount - 1).fill(0);
+
+    sampleDeltaTheta.forEach((value, index, array) => {
+        if (index === 0) return
+        let percentProgress = (index / sampleCount);
+        sampleDeltaTheta[index] = samples[index] - samples[index - 1];
+    })
+
+    let similarities = Array(sampleCount - 1).fill(0);
+
+    let total = 0;
+    similarities.forEach((value, index, array) => {
+        // 1 minus the error from the sampled data
+        similarities[index] = 1 - ((sampleDeltaTheta[index] - idealDeltaTheta[index]) / idealDeltaTheta[index]);
+        total += similarities[index];
+    })
+
+
+    let average = total / (sampleCount - 1);
+
+
+    if (average > 0.1) return 1;
+    return 0;
+
+    //score = score / sampleCount;
+
+    if (score > tolerance) {
+        return 1
+    }
+
+    if (score < (-1 * tolerance)) {
+        return -1
+    }
+
+    return 0
+
+
+}
+
 const rem=(x)=>(x - Math.round(x))
 function findVorticity() {
     // Compute phases (theta), quasi-currents (Kx and Ky), and vorticity (Omega)
@@ -262,6 +429,18 @@ function findVorticity() {
         const OmegaVal = Math.round(Kx[x+X*y] - Kx[x+X*yp] - Ky[x+X*y] + Ky[xp+X*y])
         // USE MIXING FACTOR TO GET TRAILS
         Omega[i] = (1-mixingFactor)*Omega[i] + mixingFactor * OmegaVal
+        // Use a function to find the insulator(s) that x-y is in, then add the omega val to them
+
+        /*
+        getAllRegions(x,y).forEach((element, index, array) => {
+            if (element instanceof Insulator) {
+                if (Omega[i] > 0 || Omega[i] < 0) // replace with not cringe variant below after bug squashing
+                array[index].vortices += Omega[i]
+            }
+            if (element instanceof Region) array[index].quantity += Omega[i];
+        })
+
+         */
     }
 }
 
@@ -299,15 +478,14 @@ function animate(timeCurrent) {
     //======== Vorticity
     if (cbVort.checked) {
         findVorticity();
-        insulators.forEach( (element, index, array) => {
-            element.vortices = 0;
-        });
+        regions.forEach((element) => {element.quantity = 0})
         ctx.lineWidth=.4; ctx.strokeStyle='#FFFFFF';
         for (let x=1; x<X-1; ++x) for (let y=1; y<Y-1; ++y) {const i=x+X*y
             if (Tc[i]<0) {
                 ctx.globalAlpha = 0.1
                 ctx.fillStyle='#666666'  // gray moat
                 ctx.fillRect(x,y,1,1)
+
 
                 insulators.forEach( (element, index, array) => {
 
@@ -326,17 +504,10 @@ function animate(timeCurrent) {
                 })
 
 
-                //continue   // do not draw vortex inside an insulator
 
 
+                continue   // do not draw vortex inside an insulator
 
-                /**
-                 * PLAN: Create a vortex counter which is contained within an insulator class
-                 *       Maybe keep an exact count of each through a specific JSON object format,
-                 *             which keeps the location and value of each vortex and has a counting function on the prototype
-                 *             Then update the list in this loop, and after loop, draw the numbers
-                 *
-                 */
             }
 
             ctx.globalAlpha = Math.min(1, Math.abs(2.12*Omega[i]))
@@ -370,6 +541,9 @@ function animate(timeCurrent) {
         let y = ((element.y1 - element.y0) / 2) + element.y0;
 
         ctx.fillText(sum, x * pixScale, (y + 5) * pixScale);
+
+        element.vortices = 0;
+
     })
 
     regions.forEach( (element, index, array) => {
@@ -410,11 +584,16 @@ function dumpVars() {
     // Modify for whatever suits your needs. Originally envisioned as creating a text dump of python-readable data
         // But for now this is used to bugtest the moats
 
+
     let arr = [];//Array(Omega.length).fill(0);
+    let arrky = [];
+    let arrkx = [];
 
-    arr = Array.from(theta);
+    arr = Array.from(Omega);
+    arrkx = Array.from(Kx);
+    arrky = Array.from(Ky);
 
-    let jsonString = JSON.stringify({"arr": arr, "shape": [X,Y], name: "Omega values"}, null, 0);
+    let jsonString = JSON.stringify({"arr": arr, "arrkx": arrkx, "arrky": arrky, "shape": [X,Y], name: "K_x and K_y values"}, null, 0);
     const blob = new Blob([jsonString], {type: "application/json"});
 
     // Hackery to get browser to download the file
